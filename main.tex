@@ -1,0 +1,325 @@
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+\usepackage{orcidlink}
+\usepackage{graphicx,url}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{amsmath}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{geometry}
+\geometry{a4paper, margin=2.5cm}
+
+\sloppy
+
+% Marcador para pendências: aparece em vermelho no PDF.
+% Procure por "pend{" no código para achar tudo que falta preencher.
+\newcommand{\pend}[1]{\textcolor{red}{[#1]}}
+
+\title{Identificação de ransomware por meio da análise de logs utilizando algoritmos baseados em autoencoders.}
+
+\author{Felipe Barbosa Mourão\orcidlink{0009-0007-5916-4842}\inst{1}, Glaucio Scheibel\inst{2}}
+
+\address{Bacharelado em Engenharia de Software\\
+Universidade da Região de Joinville (Univille) Joinville -- SC -- Brasil
+\email{felipemourao@univille.br}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Ransomware encrypts a victim's files within seconds, which calls for early behavioral detection rather than signature-based approaches alone. This exploratory study evaluates an unsupervised hybrid model (LSTM-Autoencoder and Isolation Forest, combined by z-score fusion) applied to Sysmon logs collected on the author's workstation. After extending the Sysmon configuration to record file creation and deletion, a ransomware simulator was executed twice on a decoy folder (180 and 186 files encrypted). The logs were converted with EvtxECmd and organized into sliding windows of 10 events. The models were trained only on normal windows (2,725) and evaluated on 574 validation windows, 574 normal test windows and 737 attack windows, with five random seeds. Using process and file-extension features, the Isolation Forest and the hybrid detected both executions (F1 of 0.97 and 0.91) after only 4 to 6 files had been encrypted in the reported run, whereas the LSTM-Autoencoder alone was unstable (F1 of 0.33 $\pm$ 0.36). Without those features, only the models that include the Isolation Forest still detected both executions, with lower recall (0.42 for the Isolation Forest) and latency below one second. No alert was raised in 806 windows of benign file-creation bursts. The hybrid was not superior to the isolated Isolation Forest, and the small number of attacks prevents generalization.
+
+\textbf{Keywords:} Ransomware. Dynamic analysis. LSTM-Autoencoder. Isolation Forest. Early detection.
+\end{abstract}
+
+\begin{resumo}
+O ransomware criptografa os arquivos da vítima em segundos, o que exige detecção comportamental precoce, e não apenas baseada em assinaturas. Este trabalho avalia, de forma exploratória, um modelo híbrido não supervisionado (LSTM-Autoencoder e Isolation Forest, combinados por fusão de \textit{z-scores}) aplicado a logs do Sysmon coletados na estação de trabalho do autor. Depois de ampliar a configuração do Sysmon para registrar criação e exclusão de arquivos, um simulador de ransomware foi executado duas vezes sobre uma pasta isca (180 e 186 arquivos criptografados). Os logs foram convertidos com o EvtxECmd e organizados em janelas deslizantes de 10 eventos. Os modelos foram treinados somente com janelas normais (2.725) e avaliados em 574 janelas de validação, 574 janelas normais de teste e 737 janelas de ataque, com cinco sementes aleatórias. Com \textit{features} de processo e extensão de arquivo, o Isolation Forest e o híbrido detectaram as duas execuções (F1 de 0,97 e 0,91) quando apenas 4 a 6 arquivos haviam sido criptografados na execução apresentada, enquanto o LSTM-Autoencoder isolado foi instável (F1 de 0,33 $\pm$ 0,36). Sem essas \textit{features}, somente os modelos que incluem o Isolation Forest continuaram detectando as duas execuções, com \textit{recall} menor (0,42 no Isolation Forest) e latência inferior a um segundo. Nenhum alerta foi emitido em 806 janelas de rajadas benignas de criação de arquivos. O híbrido não superou o Isolation Forest isolado, e o número reduzido de ataques impede generalizações.
+
+\textbf{Palavras-chave:} Ransomware. Análise dinâmica. LSTM-Autoencoder. Isolation Forest. Detecção precoce.
+\end{resumo}
+
+%==============================================================
+\section{Introdução}
+
+O ransomware se diferencia de outros \textit{malwares} por criptografar os ativos da vítima e exigir pagamento pela chave. Por isso, a infecção precisa ser detectada cedo: depois que os arquivos são criptografados, ``se torna quase impossível descriptografá-los sem pagar por uma chave de descriptografia'' (ROMAR; SILVA, 2022, p.~5).
+
+A detecção baseada em assinaturas não alcança variantes inéditas, pois não há assinatura para versões \textit{zero-day} (MAHAK; DALAL, 2025). Isso deslocou a literatura para a análise comportamental, que observa o que o programa faz durante a execução, como picos de entropia, acessos incomuns a arquivos e operações intensivas de leitura e escrita (MAHAK; DALAL, 2025). Nessa linha, a detecção precoce importa porque permite capturar o ransomware no ato de criptografar os primeiros arquivos e frustrar sua progressão (ALHASHMI et al., 2024).
+
+\textit{Autoencoders} são uma alternativa natural quando há poucos exemplos rotulados de ataque: treinados apenas com comportamento normal, passam a apresentar alto erro de reconstrução diante de comportamento anômalo (MAHAK; DALAL, 2025). Combinados a camadas LSTM e ao Isolation Forest, já foram aplicados à detecção de ransomware em tráfego de rede (SHAHEEN; ALOMARI, 2026). Entre as fontes consultadas, porém, há pouca avaliação desse tipo de modelo sobre logs de \textit{host} (Sysmon) com foco explícito no tempo até o primeiro alerta. Essa é a lacuna que este trabalho aborda.
+
+A questão de pesquisa é: \textbf{em que medida um modelo híbrido LSTM-Autoencoder e Isolation Forest, treinado de forma não supervisionada, consegue sinalizar a execução de um ransomware simulado a partir de logs do Sysmon, e com que latência?}
+
+O \textbf{objetivo geral} é avaliar o desempenho desse modelo na detecção precoce de ransomware em logs de sistema. Os \textbf{objetivos específicos} são:
+\begin{enumerate}
+    \item Construir um conjunto de dados com logs do Sysmon que registrem a criação e a exclusão de arquivos, contendo atividade normal e execuções de um ransomware simulado, com o ataque rotulado a partir dos próprios eventos;
+    \item Treinar um LSTM-Autoencoder e um Isolation Forest apenas com comportamento normal e combiná-los por fusão de \textit{z-scores};
+    \item Medir a taxa de detecção, a latência até o primeiro alerta (em segundos e em arquivos já criptografados) e os falsos positivos, inclusive durante rajadas benignas de criação de arquivos;
+    \item Comparar o modelo híbrido com cada componente isolado e verificar quanto o resultado depende das \textit{features} de processo e extensão.
+\end{enumerate}
+
+%==============================================================
+\section{Revisão da literatura}
+
+\subsection{Ransomware e análise dinâmica comportamental}
+
+A análise estática baseada em assinaturas falha diante de variantes que alteram seu código ou que ainda não foram catalogadas (MAHAK; DALAL, 2025). Na análise dinâmica, ``o que o malware faz é agora considerado, em vez de como ele deve parecer'' (MAHAK; DALAL, 2025, p.~65, tradução nossa). Os sinais observados em tempo de execução incluem picos de entropia de arquivos, acessos incomuns, operações intensivas de entrada e saída (I/O) e escalonamento de privilégios. Romar e Silva (2022) mostram que a detecção precisa ocorrer antes da criptografia, pois depois dela a recuperação sem a chave é praticamente inviável.
+
+\subsection{\textit{Autoencoders}, LSTM e Isolation Forest}
+
+Um \textit{autoencoder} é uma rede treinada para reconstruir sua própria entrada passando por uma representação comprimida. Quando treinado só com comportamento benigno, reconstrói mal dados diferentes do que viu, e esse erro de reconstrução serve como sinal de anomalia (MAHAK; DALAL, 2025). Como o ransomware se manifesta em sequências de eventos, camadas LSTM (HOCHREITER; SCHMIDHUBER, 1997) permitem capturar dependências temporais nos logs (SHAHEEN; ALOMARI, 2026). O Isolation Forest (LIU; TING; ZHOU, 2008) complementa a análise isolando pontos atípicos por partições aleatórias, sem modelar a ordem dos eventos. Shaheen e Alomari (2026) combinam LSTM-Autoencoder e Isolation Forest para detectar ransomware em tráfego de rede, o que motiva a avaliação da mesma ideia sobre logs de \textit{host}. Kaduam, Valizadeh e Amirani (2024) também usam um LSTM-Autoencoder treinado apenas com processos normais, mas modelam a sequência de pacotes de requisição de E/S (IRP) de cada processo e classificam como anômalos os processos que fogem do modelo a partir de um limiar; com os 5.000 primeiros pacotes de cada processo, relatam taxa de verdadeiros positivos de 97,8\% e de falsos positivos de 2,1\%. Já Wang et al. (2024) combinam Isolation Forest, GAN e \textit{Transformer} para detecção de anomalias e análise de \textit{logs} em redes de computadores, o que reforça o uso do Isolation Forest como detector em dados de \textit{log}. Em relação a esses trabalhos, este estudo opera sobre o fluxo de eventos do Sysmon em um \textit{host}, em janelas de eventos, e avalia a latência do primeiro alerta e o comportamento em rajadas benignas.
+
+\subsection{Coleta de logs e tempo de detecção}
+
+O Sysmon registra eventos de baixo nível do Windows, como criação de processos e de arquivos (MICROSOFT, 2025). O EvtxECmd converte os arquivos \texttt{.evtx} para CSV, o que facilita o processamento posterior (ZIMMERMAN, 2025). Quanto ao desempenho, a detecção precoce é valiosa por capturar o ransomware no ato de criptografar os primeiros arquivos (ALHASHMI et al., 2024). Por isso, as métricas centrais deste trabalho são o tempo entre o início do ataque e o primeiro alerta e o número de arquivos já criptografados nesse instante, e não apenas a acurácia.
+
+\subsection{Síntese e lacuna}
+
+A literatura consultada converge em três pontos: assinaturas são insuficientes, o comportamento em tempo de execução é discriminativo e \textit{autoencoders} treinados só com dados normais são uma abordagem viável. Falta, porém, uma avaliação explícita do modelo híbrido sobre logs do Sysmon que reporte a latência até o primeiro alerta, os falsos positivos em rajadas benignas e a contribuição de cada componente.
+
+%==============================================================
+\section{Procedimentos metodológicos}
+
+\subsection{Delineamento da pesquisa}
+
+A pesquisa é aplicada, quantitativa e experimental (GIL, 2008; LAKATOS; MARCONI, 2017). É experimental porque um simulador de ransomware foi executado de forma controlada sobre uma pasta isca; é quantitativa porque a avaliação usa métricas numéricas (AUC, taxas de alerta, \textit{recall}, precisão, F1 e latência). Trata-se de um estudo exploratório de duas execuções do ataque, e não de uma validação estatística.
+
+\subsection{Ambiente experimental e coleta}
+
+A coleta foi feita na estação de trabalho do autor, com o Sysmon 15.20 instalado como serviço. A configuração-base é a \textit{sysmon-config} da SwiftOnSecurity (versão 74; SWIFTONSECURITY, 2021), que registra processos, conexões de rede e consultas DNS, mas \textbf{não registra a criação de arquivos arbitrários nem a exclusão de arquivos}. Uma primeira execução do simulador, em junho de 2026, confirmou essa limitação: os arquivos \texttt{.enc} criados não apareceram no log. Em 11/10/2026, às 23:55, a configuração foi ampliada com duas regras: criação de arquivos (ID 11) na pasta isca, com a extensão \texttt{.enc} e nas pastas \texttt{Documents} e \texttt{Desktop}; e exclusão de arquivos (ID 26) nas mesmas pastas, sem arquivar o conteúdo. Apenas os eventos posteriores a essa alteração foram usados no treino e na avaliação.
+
+O simulador é um \textit{script} em Python executado sobre a pasta isca, que continha cópias de arquivos do próprio autor em formatos variados. Para cada arquivo, ele grava uma versão criptografada com a extensão \texttt{.enc}, remove o original e, ao final, cria uma nota de resgate. O \textit{script} percorre a pasta isca recursivamente e seleciona, por extensão, arquivos de documentos, imagens, mídia, compactados e executáveis (por exemplo, \texttt{.txt}, \texttt{.pdf}, \texttt{.docx}, \texttt{.jpg}, \texttt{.zip}, \texttt{.py}). Cada arquivo é lido por inteiro e criptografado com AES-256 em modo EAX, usando uma chave aleatória de 32 bytes gerada uma única vez por execução; o resultado (\textit{nonce}, \textit{tag} e texto cifrado) é gravado em um novo arquivo com o nome original acrescido de \texttt{.enc}, e o original é removido. O processamento é concorrente: uma \textit{thread} é criada para cada arquivo (módulo \texttt{threading}), sem uso de múltiplos processos, e o programa aguarda o término de todas antes de criar o arquivo de nota de resgate. O código inclui rotinas de RSA (PKCS1\_OAEP) para proteger a chave simétrica, mas elas \textbf{não são invocadas} na execução principal, e a chave AES permanece apenas em memória, sem comunicação de rede; o simulador reproduz, portanto, o comportamento local de criptografia e exclusão em massa, e não o gerenciamento de chaves nem a comunicação com um servidor de comando e controle de um ransomware real.  O simulador foi executado duas vezes, em 12/10/2026, às 00:06:53 e às 21:06:20, e os arquivos foram restaurados antes de cada execução a partir de uma pasta de \textit{backup}, por cópia no Explorer.
+
+O log do Sysmon foi exportado com \texttt{wevtutil} e convertido para CSV com o EvtxECmd (versão 2026.5.0), com horários em UTC, convertidos para o horário de Brasília (UTC$-$3). Como o CSV contém nomes de arquivos pessoais, a análise usou uma versão que preserva apenas o horário, o tipo do evento, o nome do processo, a extensão do arquivo e um indicador de que o evento se refere à pasta isca. A Tabela~\ref{tab:ambiente} resume o ambiente.
+
+\begin{table}[H]
+\centering
+\caption{Caracterização do ambiente experimental.}
+\label{tab:ambiente}
+\begin{tabular}{p{4.5cm}p{9cm}}
+\toprule
+\textbf{Item} & \textbf{Descrição} \\
+\midrule
+Máquina & Estação de trabalho do autor, Acer Aspire A515-52G, Windows 11 Home Single Language (10.0.26200, 64 bits), Intel Core i5-8265U (1,60 GHz; 4 núcleos, 8 \textit{threads}), 19,9 GB de RAM, SSD de 224 GB e HDD de 932 GB; execução direta na máquina, sem virtualização \\
+Sysmon & Versão 15.20; configuração SwiftOnSecurity v74 ampliada em 11/10/2026 às 23:55 (IDs 11 e 26) \\
+Log completo & 43.353 eventos, de 06/10/2026 17:37 a 12/10/2026 21:10 \\
+Eventos após a ampliação & 4.683 (usados no experimento) \\
+Ataques & 2 execuções do simulador (12/10/2026, 00:06:53 e 21:06:20) \\
+Ferramentas & EvtxECmd 2026.5.0; Python 3.12.10, TensorFlow 2.21.0 (Keras 3.15.1), scikit-learn 1.9.1, pandas 3.0.6, NumPy 2.5.4 e Matplotlib 3.11.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Rotulagem automática do ataque}
+
+O \textit{ground truth} é obtido dos próprios eventos, sem anotação manual. Os eventos de criação de arquivo \texttt{.enc} (ID 11) e de exclusão de arquivo (ID 26) na pasta isca são agrupados em sequências separadas por pausas de, no máximo, 30 s. Um grupo é considerado uma execução do ransomware se tiver ao menos 20 criações \texttt{.enc} \textbf{e} ao menos 20 exclusões, pois o simulador cria a cópia criptografada e remove o original. A janela do ataque vai do primeiro evento do grupo ao último, acrescido de 2 s. Dois grupos de \texttt{.enc} (85 arquivos às 00:00:55 e 146 às 21:02:29) foram criados pelo Explorer, sem exclusão de originais, durante a restauração da pasta isca a partir da pasta de \textit{backup}, feita por cópia no Explorer; eles foram rotulados como \textbf{atividade normal}. Esses grupos e as cópias de restauração dos arquivos formam rajadas benignas de criação de arquivos, que funcionam como um teste difícil para o detector.
+
+\subsection{Pré-processamento e representação}
+
+Cada evento é representado por um vetor com: (i) o tipo de evento, em codificação \textit{one-hot} dos 10 tipos mais frequentes no treino, mais uma coluna para os demais; (ii) o logaritmo do intervalo desde o evento anterior (\texttt{dt\_log}); (iii) o logaritmo do número de eventos no último segundo (\texttt{taxa\_1s}); (iv) a raridade do processo e (v) a raridade da extensão do arquivo, calculadas como $-\ln$ da frequência relativa no treino (valores não vistos recebem a raridade máxima). Todas as estatísticas, inclusive a escala Min-Max, são ajustadas \textbf{apenas nos eventos de treino}. Dois conjuntos de \textit{features} foram avaliados: o \textbf{completo}, com os itens (i) a (v) (15 dimensões), e o de \textbf{comportamento}, apenas com (i) a (iii) (13 dimensões), sem nomes de processo nem de extensão.
+
+Os eventos são agrupados em janelas deslizantes de 10 eventos com passo 1. Cada janela (``bloco'') é datada pelo horário do seu último evento e é de ataque se esse horário cair na janela do ataque. Blocos que tocam um ataque ou estão a até 30 s dele são descartados da base normal (zona de guarda, 44 blocos).
+
+\subsection{Divisão dos dados}
+
+Os blocos normais posteriores à ampliação da configuração (3.893) foram divididos em ordem cronológica: 70\% para treino (2.725 blocos, de 11/10 23:57 a 12/10 20:10), 15\% para validação (574 blocos, de 20:18 a 21:04) e 15\% para teste normal (574 blocos, de 21:04 a 21:10), com folga de 10 blocos entre os conjuntos. Os 737 blocos de ataque nunca entram no treino. O treino tem 2.743 eventos, 99 processos distintos e 39 extensões distintas; o processo \texttt{python.exe} não aparece nenhuma vez no treino, e a extensão \texttt{.enc} aparece em 85 eventos (a cópia feita pelo Explorer às 00:00:55).
+
+\subsection{Modelo híbrido e regra de alerta}
+
+O LSTM-Autoencoder (\texttt{TensorFlow/Keras}) tem a arquitetura LSTM(32) $\rightarrow$ \texttt{RepeatVector} $\rightarrow$ LSTM(32) $\rightarrow$ \texttt{TimeDistributed(Dense)}, perda MSE, otimizador Adam, 10 épocas e \textit{batch size} 64. O Isolation Forest (\texttt{scikit-learn}) usa 100 árvores e é treinado sobre as janelas de treino achatadas; seu score é o oposto do \texttt{score\_samples}, de modo que valores maiores indicam maior anomalia. Os dois scores são padronizados com a média e o desvio-padrão do treino e combinados por fusão ponderada:
+\begin{equation}
+H = 0{,}5 \cdot z_{E} + 0{,}5 \cdot z_{S},
+\label{eq:fusao}
+\end{equation}
+onde $z_E$ é o erro de reconstrução padronizado e $z_S$ é o score do Isolation Forest padronizado. Os pesos iguais foram adotados sem calibração, para evitar ajuste sobre os ataques. O limiar é o percentil 99 de $H$ nos blocos de treino, e o alerta só é emitido após 3 blocos consecutivos acima do limiar (persistência). Percentil e persistência foram fixados antes de se observar o resultado nos ataques. O experimento foi repetido com cinco sementes (42 a 46), e os resultados são apresentados como média e desvio-padrão.
+
+\subsection{Métricas de avaliação}
+
+\begin{itemize}
+    \item \textbf{AUC (Area Under the Curve)} entre blocos de ataque e blocos normais (validação e teste);
+    \item \textbf{Ataques detectados}, de 2, e \textbf{\textit{recall}}, \textbf{precisão} e \textbf{F1} por bloco;
+    \item \textbf{Falsos positivos} (\%) na validação, no teste normal e nos blocos de rajada benigna (ao menos 20 criações de arquivo em 5 s) da validação e do teste, ao todo 806 blocos;
+    \item \textbf{Latência:} tempo entre o primeiro evento do ataque e o primeiro alerta, e número de arquivos \texttt{.enc} já criados nesse instante.
+\end{itemize}
+
+Como os blocos se sobrepõem (passo 1), as métricas por bloco não são independentes; o resultado mais interpretável é o de detecção por ataque.
+
+%==============================================================
+\section{Análise dos dados e discussão dos resultados}
+
+\subsection{Conjunto de dados resultante}
+
+As duas execuções tiveram características semelhantes (Tabela~\ref{tab:ataques}). Em cada uma, a criptografia ocorreu em menos de 4 s, com picos de 210 e 173 eventos de arquivo em 1 s, e o processo \texttt{python.exe} gerou quase todos os eventos.
+
+\begin{table}[H]
+\centering
+\caption{Características das duas execuções do ransomware simulado.}
+\label{tab:ataques}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Característica} & \textbf{Ataque 1} & \textbf{Ataque 2} \\
+\midrule
+Início (12/10/2026) & 00:06:53 & 21:06:20 \\
+Arquivos \texttt{.enc} criados & 180 & 186 \\
+Exclusões de originais (ID 26) & 180 & 186 \\
+Eventos na janela do ataque & 362 & 377 \\
+Duração da criptografia & 2,5 s & 3,3 s \\
+Pico de eventos de arquivo (IDs 11 e 26) em 1 s & 210 & 173 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Treinamento}
+
+Nas cinco sementes, a perda de treino do LSTM-Autoencoder caiu cerca de 45\% a 53\% (por exemplo, de 0,0657 para 0,0307 no conjunto completo) e a perda de validação final ficou em torno de 0,015, abaixo da de treino. Isso indica ausência de sobreajuste, mas não prova capacidade de detecção, que é avaliada nas seções seguintes.
+
+\subsection{Desempenho de detecção}
+
+A Tabela~\ref{tab:resultados} reúne as métricas. Em todos os modelos, nenhum alerta foi emitido nos 574 blocos de teste normal nem nos 806 blocos de rajada benigna. A precisão ficou entre 0,99 e 1,00 no Isolation Forest e no híbrido (0,80 $\pm$ 0,32 no LSTM-Autoencoder completo e indefinida onde ele não alertou), pois os alertas quase não ocorrem fora do ataque; por isso o F1 é governado pelo \textit{recall}.
+
+\begin{table}[H]
+\centering
+\caption{Resultados (média e, entre parênteses, desvio-padrão em 5 sementes; 2 execuções do ataque). FP val.: falsos positivos na validação (574 blocos). IF: Isolation Forest.}
+\label{tab:resultados}
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+\textbf{Features} & \textbf{Modelo} & \textbf{AUC} & \textbf{Detectados} & \textbf{Recall} & \textbf{F1} & \textbf{Latência (s)} & \textbf{FP val. (\%)} \\
+\midrule
+Completo & LSTM-AE & 0,958 (0,025) & 1,6 (0,5) & 0,249 (0,301) & 0,329 (0,357) & 0,901 (0,944) & 0,52 (0,00) \\
+Completo & IF & 0,999 (0,001) & 2,0 (0,0) & 0,938 (0,052) & 0,966 (0,028) & 0,048 (0,014) & 0,35 (0,12) \\
+Completo & Híbrido & 0,996 (0,002) & 2,0 (0,0) & 0,835 (0,028) & 0,908 (0,017) & 0,031 (0,000) & 0,56 (0,08) \\
+\midrule
+Comportamento & LSTM-AE & 0,805 (0,004) & 0,0 (0,0) & 0,000 (0,000) & -- & -- & 0,14 (0,08) \\
+Comportamento & IF & 0,944 (0,006) & 2,0 (0,0) & 0,419 (0,035) & 0,588 (0,036) & 0,723 (0,088) & 0,52 (0,72) \\
+Comportamento & Híbrido & 0,923 (0,006) & 2,0 (0,0) & 0,131 (0,086) & 0,223 (0,133) & 1,253 (0,485) & 0,11 (0,16) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+As Figuras~\ref{fig:completo} e~\ref{fig:comportamento} mostram o score do híbrido em torno de cada ataque (semente 42). Nos dois conjuntos, $H$ sobe de forma abrupta no início da criptografia e supera o limiar; no conjunto de comportamento, porém, a elevação é mais curta e irregular, o que explica o \textit{recall} menor. As retas longas nos gráficos ligam blocos separados por intervalos sem eventos, e os blocos logo após o ataque permanecem altos porque suas janelas ainda contêm eventos do ataque (eles ficam na zona de guarda e não entram nas métricas).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{grafico_coleta2_completo.png}
+\caption{Score de risco $H$ do modelo híbrido em torno de cada ataque, com as \textit{features} completas (semente 42). A linha tracejada é o limiar e a faixa sombreada é a janela do ataque.}
+\label{fig:completo}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{grafico_coleta2_comportamento.png}
+\caption{Score de risco $H$ do modelo híbrido com as \textit{features} de comportamento, sem processo e extensão (semente 42).}
+\label{fig:comportamento}
+\end{figure}
+
+\subsection{Latência em tempo e em arquivos criptografados}
+
+Como a criptografia dura poucos segundos, o tempo até o alerta é melhor interpretado junto ao número de arquivos já afetados (Tabela~\ref{tab:latencia}). Com as \textit{features} completas, o Isolation Forest e o híbrido alertaram após 4 a 6 dos cerca de 180 arquivos (2\% a 3\%), em 6 a 86 ms. Com as \textit{features} de comportamento, o alerta veio entre 0,44 s e 0,82 s, quando 42 a 95 arquivos (23\% a 51\%) já haviam sido criados.
+
+\begin{table}[H]
+\centering
+\caption{Primeiro alerta em cada ataque (semente 42): arquivos \texttt{.enc} já criados e tempo desde o primeiro evento do ataque.}
+\label{tab:latencia}
+\small
+\begin{tabular}{llcc}
+\toprule
+\textbf{Features} & \textbf{Modelo} & \textbf{Ataque 1 (de 180)} & \textbf{Ataque 2 (de 186)} \\
+\midrule
+Completo & LSTM-AE & 72 (0,82 s) & 42 (0,44 s) \\
+Completo & Isolation Forest & 6 (0,006 s) & 5 (0,086 s) \\
+Completo & Híbrido & 6 (0,006 s) & 4 (0,057 s) \\
+Comportamento & LSTM-AE & sem alerta & sem alerta \\
+Comportamento & Isolation Forest & 67 (0,81 s) & 42 (0,44 s) \\
+Comportamento & Híbrido & 69 (0,82 s) & 95 (0,75 s) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Falsos positivos e rajadas benignas}
+
+Na validação, a média de blocos com alerta ficou entre 0,1\% e 0,6\% conforme o modelo (no máximo 1,4\% em uma semente, ou 8 dos 574 blocos); na semente 42 com as \textit{features} completas, foram 3 blocos, em alertas isolados às 20:25 e 20:28. O teste normal e os 806 blocos de rajada benigna (289 na validação e 517 no teste) não geraram nenhum alerta em nenhum modelo nem semente. Isso inclui a cópia de 146 arquivos \texttt{.enc} pelo Explorer (21:02), que tem a mesma extensão do ataque, e as cópias de restauração dos arquivos, o que indica que os modelos não reagem apenas a criação em massa de arquivos nem à extensão isoladamente.
+
+\subsection{Comparação com um limiar simples}
+
+Como referência, um detector que alerta quando o número de eventos de arquivo (IDs 11 e 26) por segundo excede o percentil 99 do treino (207 eventos em 1 s, com 3 blocos consecutivos) detectou apenas 1 das 2 execuções (com latência de 2,4 s), com \textit{recall} por bloco de 0,003 e AUC de 0,869. O motivo é que o treino já contém rajadas benignas de até 228 eventos de arquivo em 1 s (cópias do Explorer), acima do pico dos ataques (210 e 173, Tabela~\ref{tab:ataques}). Isso mostra que o volume de arquivos, sozinho, não distingue o ataque de cópias legítimas nesta máquina, embora a conclusão seja limitada aos dados coletados.
+
+\subsection{Discussão}
+
+Os dados sustentam quatro pontos. Primeiro, o \textit{pipeline} (Sysmon, EvtxECmd, janelas e score híbrido) detecta as duas execuções do ataque quando inclui o Isolation Forest, sem alertas nas rajadas benignas. Segundo, o \textbf{híbrido não superou o Isolation Forest isolado}: o F1 foi de 0,91 contra 0,97 com as \textit{features} completas, e de 0,22 contra 0,59 com as de comportamento. O que o híbrido acrescenta é \textbf{estabilidade}: o LSTM-Autoencoder sozinho variou muito entre sementes (F1 de 0,33 $\pm$ 0,36), e o híbrido manteve F1 de 0,91 $\pm$ 0,02. Terceiro, o LSTM-Autoencoder sozinho foi o componente mais fraco, e não detectou nenhum ataque com as \textit{features} de comportamento, embora a AUC tenha sido de 0,81. Nas sementes avaliadas, a contribuição mediana do LSTM-Autoencoder no ataque (0,63 com as \textit{features} completas) ficou bem abaixo da do Isolation Forest (2,15), enquanto na operação normal as duas foram semelhantes (0,74 e 0,67). Uma hipótese, não testada aqui, é que o autoencoder reconstrói bem sequências muito regulares, como os pares ``criar \texttt{.enc}'' e ``excluir original'' repetidos em alta frequência; outra é que a base de treino pequena (2.725 blocos) limita o que ele aprende. Quarto, a velocidade da detecção depende das \textit{features} de processo e extensão: sem elas, o \textit{recall} do Isolation Forest cai de 0,94 para 0,42 e o alerta passa de poucos milissegundos para cerca de 0,4 a 0,8 s, quando de 23\% a 51\% dos arquivos já foram criados.
+
+Esse último ponto exige cautela. O processo \texttt{python.exe} não aparece no treino e \texttt{.enc} aparece apenas na cópia do Explorer, de modo que o conjunto completo se beneficia da raridade desses valores. Além disso, a extensão \texttt{.enc} também é usada na rotulagem do ataque, o que acopla o rótulo a uma \textit{feature} do conjunto completo. Por essas razões, o conjunto de comportamento é a avaliação mais independente do rótulo e do simulador, e seu resultado (as duas execuções detectadas pelo Isolation Forest, mas com \textit{recall} de 0,42 e metade do ataque já consumada em alguns casos) é o mais conservador.
+
+\subsection{Ameaças à validade}
+
+(i) Há apenas duas execuções, em uma máquina, com um simulador próprio e uma única pasta isca; o desvio-padrão entre sementes mede a variação da inicialização dos modelos, e não a variação entre ataques. (ii) A base normal é pequena (3.893 blocos, cerca de 12 horas de uso ativo), e o teste normal cobre menos de 7 minutos, concentrados em torno dos experimentos; ele não representa um dia de uso. (iii) O início do ataque é o primeiro evento de arquivo registrado, e não a criação do processo, o que subestima a latência real. (iv) A precisão e o F1 por bloco dependem da proporção entre blocos de ataque (737) e normais (1.148 na avaliação). (v) Os eventos de término de processo (ID 5) aparecem nos ataques e não no treino; removê-los do log não alterou as conclusões (F1 do Isolation Forest de 0,98 e do híbrido de 0,91 com as \textit{features} completas). (vi) Percentil, persistência, pesos e hiperparâmetros foram fixados sem ajuste; outros valores podem alterar o equilíbrio entre \textit{recall} e falsos positivos. (vii) A latência foi medida sobre os \textit{timestamps} do log, em reprodução offline, e não inclui o atraso de entrega do Sysmon nem o de processamento em tempo real.
+
+%==============================================================
+\section{Conclusão}
+
+Este trabalho avaliou um modelo híbrido não supervisionado, composto por LSTM-Autoencoder e Isolation Forest, para a detecção precoce de ransomware a partir de logs do Sysmon. Respondendo à questão de pesquisa, o modelo foi capaz de sinalizar as duas execuções do ransomware simulado quando o Isolation Forest fazia parte da detecção, sem emitir alerta em 806 blocos de rajadas benignas de criação de arquivos. Com as \textit{features} completas, o alerta veio em milissegundos, depois de 4 a 6 arquivos criptografados (2\% a 3\% dos cerca de 180 arquivos). Sem as \textit{features} de processo e extensão, a detecção se manteve nas duas execuções, mas com \textit{recall} de 0,42 e alerta entre 0,4 s e 0,8 s, quando de 23\% a 51\% dos arquivos já haviam sido criados.
+
+O resultado também contraria a expectativa de que o híbrido supere seus componentes: o Isolation Forest isolado teve F1 maior (0,97 contra 0,91 com as \textit{features} completas), e o LSTM-Autoencoder isolado foi instável e não detectou os ataques sem as \textit{features} de processo e extensão. A contribuição do híbrido foi reduzir a variação entre sementes em relação ao LSTM-Autoencoder isolado. Por isso, não se pode afirmar que a arquitetura híbrida seja superior; pode-se afirmar que ela é viável e estável neste cenário.
+
+A contribuição do trabalho está em (i) um \textit{pipeline} reproduzível de coleta (Sysmon com regras de arquivo e EvtxECmd), rotulagem automática do ataque e avaliação em janelas; (ii) uma avaliação que inclui rajadas benignas de criação de arquivos, uma comparação com cada componente isolado e um \textit{ablation} das \textit{features} de processo e extensão; e (iii) o registro de que a configuração padrão do Sysmon não captura a criptografia de arquivos, o que exigiu ampliá-la.
+
+\textbf{Limitações.} Duas execuções do ataque, em uma máquina e com um simulador próprio; base normal pequena e teste normal curto; processo \texttt{python.exe} ausente do treino; rótulo acoplado à extensão \texttt{.enc}; hiperparâmetros sem calibração; e ausência de comparação com detectores comerciais ou famílias reais de ransomware.
+
+\textbf{Trabalhos futuros.} (a) Repetir o experimento com mais execuções, horários e famílias reais de ransomware, em um ambiente isolado; (b) coletar uma base normal mais longa, com a configuração ampliada do Sysmon desde o início; (c) incluir, na linha de base, processos como \texttt{python.exe} usados em atividade normal, para verificar se a detecção se mantém; (d) avaliar a sensibilidade ao percentil, à persistência e aos pesos da fusão em um conjunto de validação com ataques; (e) investigar por que o LSTM-Autoencoder reconstrói bem o padrão do ataque; (f) avaliar a detecção em tempo real e mecanismos de contenção automática de processos.
+
+%==============================================================
+\begin{thebibliography}{99}
+
+\bibitem{alhashmi2024}
+ALHASHMI, Asma A. et al. Ransomware Early Detection Techniques. \textbf{Engineering, Technology \& Applied Science Research}, v. 14, n. 3, p. 14497--14503, 2024.
+
+\bibitem{gil2008}
+GIL, Antonio Carlos. \textbf{Como elaborar projetos de pesquisa}. 4. ed. São Paulo: Atlas, 2008.
+
+\bibitem{hochreiter1997}
+HOCHREITER, Sepp; SCHMIDHUBER, Jürgen. Long Short-Term Memory. \textbf{Neural Computation}, v. 9, n. 8, p. 1735--1780, 1997. DOI: 10.1162/neco.1997.9.8.1735.
+
+\bibitem{kaduam2024}
+KADUAM, Aqeel Jameel; VALIZADEH, Morteza; AMIRANI, Mehdi Chehel. LSTM Autoencoder-based Ransomware detection using deep anomaly detection. \textbf{International Journal of Communication Networks and Information Security (IJCNIS)}, v. 16, n. 5, p. 231--251, 2024.
+
+\bibitem{lakatos2017}
+LAKATOS, Eva Maria; MARCONI, Marina de Andrade. \textbf{Fundamentos de metodologia científica}. 8. ed. São Paulo: Atlas, 2017.
+
+\bibitem{liu2008}
+LIU, Fei Tony; TING, Kai Ming; ZHOU, Zhi-Hua. Isolation Forest. In: IEEE INTERNATIONAL CONFERENCE ON DATA MINING (ICDM), 8., 2008, Pisa. \textbf{Proceedings} [...]. IEEE, 2008. p. 413--422. DOI: 10.1109/ICDM.2008.17.
+
+\bibitem{mahak2025}
+MAHAK; DALAL, Surjeet. Early Ransomware Detection using Behavioral Analytics in Enterprise Networks. \textbf{International Journal of Innovative Research in Engineering and Management (IJIREM)}, v. 12, n. 6, p. 65--72, dez. 2025. DOI: 10.55524/ijirem.2025.12.6.12.
+
+\bibitem{microsoft2025}
+MICROSOFT. \textbf{Sysmon (System Monitor)}. Sysinternals, 2025. Disponível em: \url{https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon}. Acesso em: 12 out. 2026.
+
+\bibitem{romar2022}
+ROMAR, Carlos Eduardo Chagas; SILVA, Rodrigo Cardoso. \textbf{Estudo de métodos de detecção de ransomware utilizando inteligência artificial}. 2022. Monografia (Graduação) -- Universidade Presbiteriana Mackenzie, São Paulo, 2022.
+
+\bibitem{shaheen2026}
+SHAHEEN, Qusay J.; ALOMARI, Esraa Saleh. A Hybrid LSTM Autoencoder and Isolation Forest Framework for Anomaly-Based Ransomware Detection in Network Traffic. \textbf{International Journal of Advanced Signal and Image Sciences}, v. 12, n. 3s, p. 1394--1402, 2026.
+
+\bibitem{swift2021}
+SWIFTONSECURITY. \textbf{sysmon-config}: a Sysmon configuration file for default high-quality event tracing. Versão 74, 2021. Disponível em: \url{https://github.com/SwiftOnSecurity/sysmon-config}. Acesso em: 12 out. 2026.
+
+\bibitem{wang2024}
+WANG, Shuzhan et al. Deep Learning-based Anomaly Detection and Log Analysis for Computer Networks. \textbf{Journal of Information and Computing (JIC)}, v. 2, n. 2, p. 34--63, 2024. DOI: 10.30211/JIC.202402.005.
+
+\bibitem{zimmerman2025}
+ZIMMERMAN, Eric. \textbf{EvtxECmd}. Disponível em: \url{https://ericzimmerman.github.io/\#forensic-tools}. Acesso em: 12 out. 2026.
+
+\end{thebibliography}
+
+% ==============================================================
+% PENDÊNCIA RESTANTE ANTES DA ENTREGA
+% - Informar ao orientador que o híbrido não superou o Isolation Forest isolado.
+% ==============================================================
+
+\end{document}
